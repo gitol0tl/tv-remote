@@ -1,0 +1,16 @@
+tv:
+  host: 192.0.2.10
+  sshKey:
+    existingSecret: tv-ssh
+auth:
+  apiTokens:
+    existingSecret: tv-tokens
+powerOn:
+  method: webhook
+  webhook:
+    url: https://ha.example/api/webhook/tv-on
+    headers: ["Authorization: Bearer ${HA_TOKEN}"]
+  env:
+    - name: HA_TOKEN
+      valueFrom:
+        secretKeyRef: {name: ha, key: token}

@@ -1,0 +1,14 @@
+tv-remote is running for TV {{ .Values.tv.host }}.
+{{- if .Values.oauth2Proxy.enabled }}
+UI: sign in through {{ .Values.oauth2Proxy.oidcIssuerUrl }}.
+{{- if include "tv-remote.apiPort" . }}
+Automation API (Bearer token): service port {{ .Values.service.apiPort }}, e.g.
+  curl -X POST -H "Authorization: Bearer <token>" http://{{ include "tv-remote.fullname" . }}.{{ .Release.Namespace }}:{{ .Values.service.apiPort }}/api/v1/power/on
+{{- end }}
+{{- else }}
+UI and API need one of the tokens from secret {{ .Values.auth.apiTokens.existingSecret }}.
+  curl -X POST -H "Authorization: Bearer <token>" http://{{ include "tv-remote.fullname" . }}.{{ .Release.Namespace }}:{{ .Values.service.port }}/api/v1/power/on
+{{- end }}
+{{- if not .Values.tv.knownHosts }}
+WARNING: tv.knownHosts is empty, the TV host key is trusted on first use.
+{{- end }}

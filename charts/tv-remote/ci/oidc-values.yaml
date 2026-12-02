@@ -1,0 +1,24 @@
+tv:
+  host: 192.0.2.10
+  knownHosts: "192.0.2.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample"
+  sshKey:
+    existingSecret: tv-ssh
+auth:
+  apiTokens:
+    existingSecret: tv-tokens
+oauth2Proxy:
+  enabled: true
+  oidcIssuerUrl: https://keycloak.example/realms/home
+  clientId: tv-remote
+  existingSecret: tv-oidc
+powerOn:
+  method: wol
+  wol:
+    mac: "00:11:22:33:44:55"
+hostNetwork: true
+ingress:
+  enabled: true
+  className: traefik
+  hosts:
+    - host: tv.example.com
+      paths: ["/"]

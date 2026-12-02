@@ -1,0 +1,237 @@
+{{- $o := .Values.oauth2Proxy -}}
+{{- $p := .Values.powerOn -}}
+{{- if not $o.enabled }}
+{{- $_ := required "auth.apiTokens.existingSecret is required unless oauth2Proxy.enabled" .Values.auth.apiTokens.existingSecret }}
+{{- else }}
+{{- $_ := required "oauth2Proxy.oidcIssuerUrl is required" $o.oidcIssuerUrl }}
+{{- $_ := required "oauth2Proxy.clientId is required" $o.clientId }}
+{{- $_ := required "oauth2Proxy.existingSecret is required" $o.existingSecret }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "tv-remote.fullname" . }}
+  labels:
+    {{- include "tv-remote.labels" . | nindent 4 }}
+spec:
+  replicas: 1          # one SSH session to the TV
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "tv-remote.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ .Values.tv.knownHosts | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "tv-remote.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if .Values.hostNetwork }}
+      hostNetwork: true
+      dnsPolicy: {{ .Values.dnsPolicy | default "ClusterFirstWithHostNet" }}
+      {{- else if .Values.dnsPolicy }}
+      dnsPolicy: {{ .Values.dnsPolicy }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: tv-remote
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: [serve]
+          env:
+            - name: TV_REMOTE_TV_HOST
+              value: {{ required "tv.host is required" .Values.tv.host | quote }}
+            - name: TV_REMOTE_SSH_USER
+              value: {{ .Values.tv.sshUser | quote }}
+            - name: TV_REMOTE_SSH_PORT
+              value: {{ .Values.tv.sshPort | quote }}
+            - name: TV_REMOTE_SSH_KEY
+              value: /secrets/ssh/{{ .Values.tv.sshKey.key }}
+            {{- if .Values.tv.knownHosts }}
+            - name: TV_REMOTE_KNOWN_HOSTS
+              value: /config/known_hosts
+            - name: TV_REMOTE_STRICT_HOST_KEY
+              value: "yes"
+            {{- else }}
+            - name: TV_REMOTE_KNOWN_HOSTS
+              value: /tmp/known_hosts
+            {{- end }}
+            {{- with .Values.tv.youtubeApp }}
+            - name: TV_REMOTE_YOUTUBE_APP
+              value: {{ . | quote }}
+            {{- end }}
+            - name: TV_REMOTE_LISTEN
+              value: |
+                {{- if $o.enabled }}
+                unix:/run/tv-remote/app.sock/none
+                {{- if include "tv-remote.apiPort" . }}
+                0.0.0.0:8081/token
+                {{- end }}
+                {{- else }}
+                0.0.0.0:8080/token
+                {{- end }}
+            {{- if .Values.auth.apiTokens.existingSecret }}
+            - name: TV_REMOTE_API_TOKEN_FILE
+              value: /secrets/tokens/{{ .Values.auth.apiTokens.key }}
+            {{- end }}
+            - name: TV_REMOTE_POWER_ON
+              value: {{ $p.method | quote }}
+            {{- if eq $p.method "wol" }}
+            - name: TV_REMOTE_TV_MAC
+              value: {{ required "powerOn.wol.mac is required" $p.wol.mac | quote }}
+            - name: TV_REMOTE_WOL_BROADCAST
+              value: {{ $p.wol.broadcast | quote }}
+            - name: TV_REMOTE_WOL_PORT
+              value: {{ $p.wol.port | quote }}
+            {{- else if eq $p.method "webhook" }}
+            - name: TV_REMOTE_WEBHOOK_URL
+              value: {{ required "powerOn.webhook.url is required" $p.webhook.url | quote }}
+            - name: TV_REMOTE_WEBHOOK_METHOD
+              value: {{ $p.webhook.method | quote }}
+            {{- with $p.webhook.headers }}
+            - name: TV_REMOTE_WEBHOOK_HEADERS
+              value: {{ join "\n" . | quote }}
+            {{- end }}
+            {{- with $p.webhook.body }}
+            - name: TV_REMOTE_WEBHOOK_BODY
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
+            {{- with $p.env }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- if not $o.enabled }}
+          ports:
+            - name: http
+              containerPort: 8080
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+          {{- else if include "tv-remote.apiPort" . }}
+          ports:
+            - name: api
+              containerPort: 8081
+          livenessProbe:
+            httpGet: {path: /healthz, port: api}
+          {{- end }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- if $o.enabled }}
+            - name: sockets
+              mountPath: /run/tv-remote
+            {{- end }}
+            - name: ssh
+              mountPath: /secrets/ssh
+              readOnly: true
+            {{- if .Values.auth.apiTokens.existingSecret }}
+            - name: tokens
+              mountPath: /secrets/tokens
+              readOnly: true
+            {{- end }}
+            {{- if .Values.tv.knownHosts }}
+            - name: config
+              mountPath: /config
+              readOnly: true
+            {{- end }}
+        {{- if $o.enabled }}
+        - name: oauth2-proxy
+          image: "{{ $o.image.repository }}:{{ $o.image.tag }}"
+          imagePullPolicy: {{ $o.image.pullPolicy }}
+          args:
+            - --http-address=0.0.0.0:4180
+            # the app only listens on this socket, so every request has to pass the proxy (also with hostNetwork)
+            - --upstream=unix:///run/tv-remote/app.sock
+            - --provider=oidc
+            - --oidc-issuer-url={{ $o.oidcIssuerUrl }}
+            - --client-id={{ $o.clientId }}
+            - --code-challenge-method=S256
+            - --reverse-proxy=true
+            - --skip-provider-button=true
+            - --cookie-secure=true
+            {{- range $o.emailDomains }}
+            - --email-domain={{ . }}
+            {{- end }}
+            {{- if $o.skipJwtBearerTokens }}
+            - --skip-jwt-bearer-tokens=true
+            {{- end }}
+            {{- range $o.extraJwtIssuers }}
+            - --extra-jwt-issuers={{ . }}
+            {{- end }}
+            {{- with $o.extraArgs }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          env:
+            - name: OAUTH2_PROXY_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef: {name: {{ $o.existingSecret }}, key: client-secret}
+            - name: OAUTH2_PROXY_COOKIE_SECRET
+              valueFrom:
+                secretKeyRef: {name: {{ $o.existingSecret }}, key: cookie-secret}
+          ports:
+            - name: http
+              containerPort: 4180
+          livenessProbe:
+            httpGet: {path: /ping, port: http}
+          readinessProbe:
+            httpGet: {path: /ready, port: http}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          resources:
+            {{- toYaml $o.resources | nindent 12 }}
+          volumeMounts:
+            - name: sockets
+              mountPath: /run/tv-remote
+        {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        {{- if $o.enabled }}
+        - name: sockets
+          emptyDir: {}
+        {{- end }}
+        - name: ssh
+          secret:
+            secretName: {{ required "tv.sshKey.existingSecret is required" .Values.tv.sshKey.existingSecret }}
+            defaultMode: 0400
+        {{- if .Values.auth.apiTokens.existingSecret }}
+        - name: tokens
+          secret:
+            secretName: {{ .Values.auth.apiTokens.existingSecret }}
+            defaultMode: 0400
+        {{- end }}
+        {{- if .Values.tv.knownHosts }}
+        - name: config
+          configMap:
+            name: {{ include "tv-remote.fullname" . }}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

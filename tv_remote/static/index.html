@@ -1,0 +1,168 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TV remote</title>
+<style>
+body{font-family:sans-serif;background:#16181d;color:#ddd;margin:0;display:flex;flex-direction:column;align-items:center;gap:12px;padding:16px}
+#pad{position:relative;width:min(1100px,95vw);aspect-ratio:16/9;border:2px dashed #555;border-radius:14px;overflow:hidden;cursor:pointer;user-select:none;background:#000}
+#pad img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+#hint{position:absolute;left:0;right:0;bottom:0;padding:8px;background:rgba(0,0,0,.6);font-size:15px;text-align:center}
+#pad.on #hint{display:none}
+#hint{cursor:pointer} #hint:hover{background:rgba(40,90,40,.8)}
+#pad{cursor:crosshair} #pad.on{cursor:none}
+.mark{position:absolute;width:26px;height:26px;margin:-13px 0 0 -13px;border:3px solid #ff4081;border-radius:50%;pointer-events:none;animation:fade 3s forwards}
+@keyframes fade{0%{opacity:1;transform:scale(1.4)}20%{transform:scale(1)}100%{opacity:0}}
+#pad.on{border-color:#4caf50;background:#1d2a1f}
+.grid{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;max-width:960px}
+button{background:#2a2e36;color:#eee;border:1px solid #444;border-radius:8px;padding:10px 14px;font-size:15px;cursor:pointer;min-width:64px}
+button:hover{background:#3a404c} .pw{background:#5a2424} .in.conn{border-color:#4caf50} .in.off{opacity:.45}
+.fg{outline:2px solid #4caf50}
+.app{display:flex;flex-direction:column;align-items:center;gap:4px;width:96px;padding:8px 4px;font-size:12px}
+.app img{width:56px;height:56px;object-fit:contain;border-radius:10px}
+.app span{max-width:90px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+h3{margin:6px 0 0;font-weight:normal;color:#aaa;font-size:14px}
+#st{font-size:13px;color:#999;min-height:1em} label{font-size:14px}
+#conn{font-size:13px;color:#999} #conn.ok{color:#4caf50} #conn.bad{color:#e57373}
+#login{display:none;gap:8px} #login.show{display:flex} #login input{padding:10px;font-size:16px;border-radius:8px;border:1px solid #444;background:#222;color:#eee;width:min(420px,70vw)}
+.on-btn{background:#24502a}
+</style></head><body>
+<form id="login"><input id="tok" type="password" placeholder="API token" autocomplete="current-password"><button>Sign in</button></form>
+<div id="conn">…</div>
+<div id="pad"><img id="prev" alt=""><div id="hint">🖱 Click here to capture mouse and keyboard (Esc releases)<br><small>Click into the picture = move the pointer there and click · captured: right click = Back, middle click = Home, wheel = scroll</small></div></div>
+<div class="grid">
+<button class="on-btn" id="pwon">⏻ On</button><button class="pw" id="pwoff">⏻ Off</button><button data-k="773">⌂ Home</button><button data-k="412">↩ Back</button>
+<button data-k="139">⚙ Settings</button><button data-k="793">☰ Quick menu</button>
+<button data-k="105">◀</button><button data-k="103">▲</button><button data-k="108">▼</button><button data-k="106">▶</button><button data-k="28">OK</button>
+</div><div class="grid">
+<button data-k="114">🔉 Vol −</button><button data-k="115">🔊 Vol +</button><button data-k="113">🔇 Mute</button>
+<button data-k="207">▶ Play</button><button data-k="119">⏸ Pause</button><button data-k="128">⏹ Stop</button>
+<label>Mouse <input id="sens" type="range" min="0.2" max="4" step="0.1"></label>
+<label>Preview <select id="fps"><option value="0">off</option><option value="1">1/s</option><option value="3">3/s</option><option value="6">6/s</option><option value="10">max</option></select></label>
+</div>
+<div class="grid"><input id="yt" placeholder="YouTube search … (Enter)" style="width:min(520px,80vw);padding:10px;font-size:16px;border-radius:8px;border:1px solid #444;background:#222;color:#eee"><button id="ytgo">▶ Search</button></div>
+<div id="st"></div>
+<h3>Inputs</h3><div class="grid" id="inputs"></div>
+<h3>Apps <button id="reload" style="min-width:0;padding:2px 8px;font-size:12px">↻</button></h3><div class="grid" id="apps"></div>
+<script>
+// Token: from the URL fragment (local mode, never sent to the server) or typed in (server mode).
+const m = location.hash.match(/token=([^&]+)/);
+if (m) { sessionStorage.setItem('tvr-token', decodeURIComponent(m[1])); history.replaceState(null, '', location.pathname); }
+let token = sessionStorage.getItem('tvr-token') || localStorage.getItem('tvr-token') || '';
+const $ = id => document.getElementById(id);
+const st = $('st'), pad = $('pad'), sens = $('sens'), conn = $('conn'), login = $('login');
+function headers() { const h = {'X-TV-Remote': '1'}; if (token) h.Authorization = 'Bearer ' + token; return h; }
+async function api(path, opts = {}) {
+  const r = await fetch('api/v1/' + path, {...opts, headers: {...headers(), ...(opts.headers || {})}});
+  if (r.status === 401) { login.classList.add('show'); throw new Error('unauthorized'); }
+  return r;
+}
+login.onsubmit = e => { e.preventDefault(); token = $('tok').value.trim(); localStorage.setItem('tvr-token', token); login.classList.remove('show'); status(); load(); };
+async function errText(r) { try { return (await r.json()).error || r.status; } catch (e) { return r.status; } }
+sens.value = localStorage.getItem('sens') || '1';
+sens.oninput = () => localStorage.setItem('sens', sens.value);
+let q = [], dx = 0, dy = 0, fx = 0, fy = 0, wheel = 0, down = new Set();
+function send(line) { q.push(line); }
+async function flush() {
+  if (dx || dy) { const s = parseFloat(sens.value); fx += dx * s; fy += dy * s; const ix = Math.trunc(fx), iy = Math.trunc(fy); fx -= ix; fy -= iy; dx = dy = 0; if (ix || iy) q.push('m ' + ix + ' ' + iy); }
+  if (wheel) { q.push('w ' + wheel); wheel = 0; }
+  if (!q.length) return;
+  const body = q.join('\n') + '\n'; q = [];
+  try { const r = await api('events', {method: 'POST', body}); if (!r.ok) st.textContent = 'Error: ' + await errText(r); }
+  catch (e) { if (e.message !== 'unauthorized') st.textContent = 'No connection to tv-remote (stopped?)'; }
+}
+setInterval(flush, 16);
+async function status() {
+  try {
+    const r = await api('status'); const s = await r.json();
+    conn.className = s.connected ? 'ok' : 'bad';
+    conn.textContent = s.connected ? 'TV connected · power: ' + s.power : 'TV not reachable (off?)' + (s.powerOn ? ' · power on via ' + s.powerOn : '');
+  } catch (e) { conn.className = 'bad'; conn.textContent = 'No connection to tv-remote'; }
+}
+setInterval(status, 5000);
+const locked = () => document.pointerLockElement === pad;
+$('hint').addEventListener('click', e => { e.stopPropagation(); if (!locked()) pad.requestPointerLock(); });
+pad.addEventListener('click', e => {
+  if (locked()) return;
+  const r = pad.getBoundingClientRect();
+  const x = Math.round((e.clientX - r.left) / r.width * 1920), y = Math.round((e.clientY - r.top) / r.height * 1080);
+  send('P ' + x + ' ' + y + ' 1');
+  const mk = document.createElement('div'); mk.className = 'mark'; mk.style.left = (e.clientX - r.left) + 'px'; mk.style.top = (e.clientY - r.top) + 'px';
+  pad.appendChild(mk); setTimeout(() => mk.remove(), 3100);
+  st.textContent = 'Moving pointer to ' + x + ',' + y + ' …';
+});
+document.addEventListener('pointerlockchange', () => { pad.classList.toggle('on', locked()); if (!locked()) { down.clear(); send('r'); } });
+document.addEventListener('mousemove', e => { if (locked()) { dx += e.movementX; dy += e.movementY; } });
+pad.addEventListener('mousedown', e => { if (!locked()) return; e.preventDefault();
+  if (e.button === 0) send('c'); else if (e.button === 2) send('t 412'); else if (e.button === 1) send('t 773'); });
+pad.addEventListener('contextmenu', e => e.preventDefault());
+pad.addEventListener('wheel', e => { if (!locked()) return; e.preventDefault(); wheel += e.deltaY > 0 ? 1 : -1; }, {passive: false});
+// browser key codes -> Linux key codes (Meta = LG Home)
+const K = {Escape:1,Backspace:14,Tab:15,Enter:28,NumpadEnter:28,Space:57,Minus:12,Equal:13,BracketLeft:26,BracketRight:27,Semicolon:39,Quote:40,Backquote:41,Backslash:43,Comma:51,Period:52,Slash:53,IntlBackslash:86,
+  ShiftLeft:42,ShiftRight:54,ControlLeft:29,ControlRight:97,AltLeft:56,AltRight:100,CapsLock:58,ArrowUp:103,ArrowDown:108,ArrowLeft:105,ArrowRight:106,Home:102,End:107,PageUp:104,PageDown:109,Delete:111,Insert:110,MetaLeft:773,MetaRight:773};
+'1234567890'.split('').forEach((c, i) => K['Digit' + c] = 2 + i);
+'QWERTYUIOP'.split('').forEach((c, i) => K['Key' + c] = 16 + i);
+'ASDFGHJKL'.split('').forEach((c, i) => K['Key' + c] = 30 + i);
+'ZXCVBNM'.split('').forEach((c, i) => K['Key' + c] = 44 + i);
+for (let i = 1; i <= 10; i++) K['F' + i] = 58 + i;
+document.addEventListener('keydown', e => { if (!locked() || e.code === 'Escape') return; const k = K[e.code]; if (k === undefined) return; e.preventDefault();
+  if (e.repeat || down.has(k)) { send('b ' + k + ' 2'); return; } down.add(k); send('b ' + k + ' 1'); });
+document.addEventListener('keyup', e => { const k = K[e.code]; if (k === undefined || !down.has(k)) return; e.preventDefault(); down.delete(k); send('b ' + k + ' 0'); });
+document.querySelectorAll('button[data-k]').forEach(b => b.onclick = () => send('t ' + b.dataset.k));
+window.addEventListener('blur', () => { if (down.size) { down.clear(); send('r'); } });
+async function power(what) {
+  st.textContent = 'Power ' + what + ' …';
+  try { const r = await api('power/' + what, {method: 'POST'}); st.textContent = r.ok ? 'Power ' + what + ': ' + (await r.json()).result : 'Power ' + what + ' failed: ' + await errText(r); }
+  catch (e) {}
+  setTimeout(status, 1500);
+}
+$('pwon').onclick = () => power('on'); $('pwoff').onclick = () => power('off');
+async function launch(id, title) {
+  st.textContent = 'Starting ' + title + ' …';
+  const r = await api('launch/' + encodeURIComponent(id), {method: 'POST'});
+  st.textContent = r.ok ? title + ' started' : 'Start failed: ' + title + ' (' + await errText(r) + ')';
+  setTimeout(load, 2500);
+}
+const iconCache = {};
+async function icon(img, id) {
+  if (!iconCache[id]) iconCache[id] = api('apps/' + encodeURIComponent(id) + '/icon').then(r => r.ok ? r.blob() : null).then(b => b && URL.createObjectURL(b)).catch(() => null);
+  const u = await iconCache[id]; if (u) img.src = u;
+}
+async function load() {
+  let r; try { r = await api('apps'); } catch (e) { return; }
+  if (!r.ok) { st.textContent = 'App list not loaded (' + await errText(r) + ')'; return; }
+  const d = await r.json();
+  const inp = $('inputs'); inp.innerHTML = '';
+  for (const i of d.inputs) { const b = document.createElement('button'); b.className = 'in ' + (i.connected ? 'conn' : 'off') + (i.id === d.fg ? ' fg' : '');
+    b.textContent = i.label + (i.connected ? '' : ' (empty)'); b.onclick = () => launch(i.id, i.label); inp.appendChild(b); }
+  const ap = $('apps'); ap.innerHTML = '';
+  for (const a of d.apps) { if (/^com\.webos\.app\.hdmi/.test(a.id)) continue;
+    const b = document.createElement('button'); b.className = 'app' + (a.id === d.fg ? ' fg' : '');
+    const img = document.createElement('img'); if (a.color) img.style.background = a.color; icon(img, a.id);
+    const s = document.createElement('span'); s.textContent = a.title; b.title = a.title + ' (' + a.id + ')';
+    b.append(img, s); b.onclick = () => launch(a.id, a.title); ap.appendChild(b); }
+}
+$('reload').onclick = load;
+const fpsSel = $('fps'), prev = $('prev');
+fpsSel.value = localStorage.getItem('fps') || '3';
+fpsSel.onchange = () => { localStorage.setItem('fps', fpsSel.value); if (fpsSel.value === '0') prev.removeAttribute('src'); };
+let lastUrl = null;
+async function frameLoop() {
+  const fps = parseFloat(fpsSel.value);
+  if (fps > 0 && !document.hidden && !conn.classList.contains('bad')) {
+    const t0 = performance.now();
+    try {
+      const w = Math.min(1280, Math.max(320, Math.round(pad.clientWidth * (window.devicePixelRatio || 1) / 160) * 160));
+      const r = await api('screenshot?width=' + w);
+      if (r.ok) { const u = URL.createObjectURL(await r.blob()); prev.src = u; if (lastUrl) URL.revokeObjectURL(lastUrl); lastUrl = u; }
+    } catch (e) {}
+    setTimeout(frameLoop, Math.max(0, 1000 / fps - (performance.now() - t0)));
+  } else setTimeout(frameLoop, 500);
+}
+async function ytsearch() {
+  const v = $('yt').value.trim(); if (!v) return;
+  st.textContent = 'YouTube: searching “' + v + '” …';
+  const r = await api('youtube?q=' + encodeURIComponent(v), {method: 'POST'});
+  st.textContent = r.ok ? 'YouTube: “' + v + '”' : 'YouTube search failed (' + await errText(r) + ')';
+  setTimeout(load, 3000);
+}
+$('ytgo').onclick = ytsearch;
+$('yt').addEventListener('keydown', e => { if (e.key === 'Enter') ytsearch(); });
+status().then(() => { load(); frameLoop(); });
+</script></body></html>

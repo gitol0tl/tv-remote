@@ -1,0 +1,106 @@
+name: Release
+
+# Runs for signed version tags on main (v1.2.3). Publishes:
+#  - container image ghcr.io/<owner>/tv-remote (multi-arch, cosign-signed, build provenance)
+#  - Helm chart oci://ghcr.io/<owner>/charts/tv-remote (cosign-signed)
+#  - GitHub release with tv-remote.pyz (single-file app), chart package and SHA256SUMS
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write        # GitHub release
+      packages: write        # ghcr.io
+      id-token: write        # keyless signing (sigstore)
+      attestations: write    # build provenance
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/tv-remote
+      CHARTS: oci://ghcr.io/${{ github.repository_owner }}/charts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check versions
+        id: v
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          grep -qx "__version__ = '$v'" tv_remote/__init__.py || { echo "tv_remote/__init__.py does not say $v"; exit 1; }
+          grep -qx "version: $v" charts/tv-remote/Chart.yaml || { echo "Chart.yaml version is not $v"; exit 1; }
+          grep -qx "appVersion: \"$v\"" charts/tv-remote/Chart.yaml || { echo "Chart.yaml appVersion is not $v"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - run: python -m unittest discover -s tests -t .
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        id: meta
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        id: build
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64,linux/arm/v7
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          sbom: true
+          provenance: mode=max
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign image
+        run: cosign sign --yes "$IMAGE@${{ steps.build.outputs.digest }}"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - name: Package, push and sign chart
+        run: |
+          helm package charts/tv-remote -d dist
+          echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+          out=$(helm push "dist/tv-remote-${{ steps.v.outputs.version }}.tgz" "$CHARTS" 2>&1); echo "$out"
+          digest=$(echo "$out" | sed -n 's/^Digest: //p')
+          cosign sign --yes "${CHARTS#oci://}/tv-remote@$digest"
+
+      - name: Build single-file app
+        run: |
+          mkdir -p build/app && cp -r tv_remote build/app/
+          find build/app -name __pycache__ -prune -exec rm -rf {} +
+          python -m zipapp build/app -m tv_remote.cli:main -p "/usr/bin/env python3" -o dist/tv-remote.pyz
+          python dist/tv-remote.pyz --version
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd dist && sha256sum * > SHA256SUMS && cd ..
+          awk -v v="${{ steps.v.outputs.version }}" '/^## /{p = index($0, "[" v "]") > 0; next} p' CHANGELOG.md > notes.md
+          printf '\n**Image:** `%s:%s` · **Chart:** `%s/tv-remote --version %s`\n' "$IMAGE" "${{ steps.v.outputs.version }}" "$CHARTS" "${{ steps.v.outputs.version }}" >> notes.md
+          gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --notes-file notes.md --verify-tag

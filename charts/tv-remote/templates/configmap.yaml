@@ -1,0 +1,11 @@
+{{- if .Values.tv.knownHosts }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "tv-remote.fullname" . }}
+  labels:
+    {{- include "tv-remote.labels" . | nindent 4 }}
+data:
+  known_hosts: |
+    {{- .Values.tv.knownHosts | nindent 4 }}
+{{- end }}

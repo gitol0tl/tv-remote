@@ -1,0 +1,109 @@
+# Defaults for the tv-remote chart. Required: tv.host, tv.sshKey.existingSecret and
+# either auth.apiTokens.existingSecret or oauth2Proxy.enabled.
+
+image:
+  repository: ghcr.io/gitol0tl/tv-remote
+  tag: ""            # defaults to the chart appVersion
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+tv:
+  host: ""           # IP or hostname of the TV
+  sshUser: root
+  sshPort: 22
+  # Private key for root on the TV. Secret with the key below, e.g.
+  # kubectl create secret generic tv-remote-ssh --from-file=ssh-privatekey=./id_ed25519
+  sshKey:
+    existingSecret: ""
+    key: ssh-privatekey
+  # known_hosts line(s) for the TV (ssh-keyscan -t ed25519 <tv>). Empty: trust the key on first use
+  # (accept-new) - every pod start trusts again, so set this in production.
+  knownHosts: ""
+  youtubeApp: ""     # app id of YouTube, default youtube.leanback.v4
+
+# How to turn the TV on while it is in standby (it cannot run anything itself then).
+powerOn:
+  method: none       # none | wol | webhook
+  wol:
+    mac: ""          # MAC address of the TV; enable "Turn on via Wi-Fi"/"Mobile TV On" on the TV
+    broadcast: 255.255.255.255
+    port: 9          # broadcasts usually need hostNetwork: true (or a directed broadcast address)
+  webhook:
+    url: ""          # e.g. https://ha.example/api/webhook/<id> or https://ha.example/api/services/script/turn_on
+    method: POST
+    headers: []      # e.g. ["Authorization: Bearer ${HA_TOKEN}"] - ${VAR} comes from the environment
+    body: ""
+  # Extra environment for the app, e.g. secrets referenced as ${VAR} in the webhook
+  env: []
+  #  - name: HA_TOKEN
+  #    valueFrom:
+  #      secretKeyRef: {name: home-assistant, key: token}
+
+auth:
+  # Static API tokens (Authorization: Bearer <token>), one per line in the secret, e.g.
+  # kubectl create secret generic tv-remote-tokens --from-literal=tokens="$(openssl rand -hex 32)"
+  # Without oauth2Proxy they protect UI and API; with oauth2Proxy they open a second port for automation.
+  apiTokens:
+    existingSecret: ""
+    key: tokens
+
+# Optional OIDC login (Keycloak, Authentik, Authelia, Dex, ...) via an oauth2-proxy sidecar.
+# The app then only listens on a Unix socket inside the pod, so every request has to pass the proxy.
+# Restrict who may log in (extraArgs: --allowed-group / emailDomains), otherwise every account of the
+# identity provider controls the TV.
+oauth2Proxy:
+  enabled: false
+  image:
+    repository: quay.io/oauth2-proxy/oauth2-proxy
+    tag: v7.15.6
+    pullPolicy: IfNotPresent
+  oidcIssuerUrl: ""  # e.g. https://keycloak.example/realms/home
+  clientId: ""
+  # Secret with keys client-secret and cookie-secret
+  # (cookie secret: openssl rand -base64 32 | tr -- '+/' '-_')
+  existingSecret: ""
+  # Accept bearer JWTs from the same issuer (e.g. your own app or scripts)
+  skipJwtBearerTokens: true
+  extraJwtIssuers: []   # ["https://issuer=audience"]
+  emailDomains: ["*"]
+  extraArgs: []         # e.g. ["--allowed-group=tv"]
+  resources: {}
+
+service:
+  type: ClusterIP
+  port: 80           # UI (and API)
+  apiPort: 8081      # token-protected automation port, only with oauth2Proxy + auth.apiTokens
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: tv-remote.example.com
+      paths: ["/"]
+  tls: []
+
+# Needed for Wake-on-LAN broadcasts into the TV's network (alternative without it: a directed broadcast
+# address like 192.168.1.255 in powerOn.wol.broadcast, if the network routes it). With hostNetwork the
+# ports (8080, 4180, 8081) are opened on the node.
+hostNetwork: false
+dnsPolicy: ""
+
+podAnnotations: {}
+podLabels: {}
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+resources: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}

@@ -1,0 +1,10 @@
+apiVersion: v2
+name: tv-remote
+description: Control a rooted LG webOS TV from a browser, with an optional OIDC login (oauth2-proxy) and a REST API for automation
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+home: https://github.com/gitol0tl/tv-remote
+sources:
+  - https://github.com/gitol0tl/tv-remote
+keywords: [lg, webos, tv, remote, home-automation]

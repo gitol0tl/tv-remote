@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tv-remote"
+dynamic = ["version"]
+description = "Control a rooted LG webOS TV from a browser: pointer, keyboard, apps, inputs and power"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = []
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Operating System :: OS Independent",
+  "Topic :: Home Automation",
+]
+
+[project.urls]
+Homepage = "https://github.com/gitol0tl/tv-remote"
+Issues = "https://github.com/gitol0tl/tv-remote/issues"
+
+[project.scripts]
+tv-remote = "tv_remote.cli:main"
+
+[tool.setuptools]
+packages = ["tv_remote"]
+
+[tool.setuptools.dynamic]
+version = {attr = "tv_remote.__version__"}
+
+[tool.setuptools.package-data]
+tv_remote = ["static/*.html"]
